@@ -1,0 +1,58 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Back photo frame (rotated slightly left) -->
+    <group android:rotation="-15" android:pivotX="54" android:pivotY="54">
+        <!-- Rounded rectangle of x=34, y=34, width=40, height=40, rx/ry=6 -->
+        <path
+            android:fillColor="#BBDEFB"
+            android:pathData="M34,40 C34,36.7 36.7,34 40,34 L68,34 C71.3,34 74,36.7 74,40 L74,68 C74,71.3 71.3,74 68,74 L40,74 C36.7,74 34,71.3 34,68 Z" />
+        <!-- Miniature sun inside frame (circle cx=46, cy=46, r=4) -->
+        <path
+            android:fillColor="#FFFFFF"
+            android:pathData="M46,42 A4,4 0 1,1 45.99,42 Z" />
+        <!-- Miniature mountain -->
+        <path
+            android:pathData="M37,70 L48,54 L58,66 L64,60 L71,70 Z"
+            android:fillColor="#1E88E5" />
+    </group>
+
+    <!-- Front photo frame (rotated slightly right) -->
+    <group android:rotation="10" android:pivotX="54" android:pivotY="54">
+        <!-- Photo card border shadow effect (rounded rect x=35, y=35, w=38, h=38, rx/ry=6) -->
+        <path
+            android:fillColor="#000000"
+            android:fillAlpha="0.15"
+            android:pathData="M35,41 C35,37.7 37.7,35 41,35 L67,35 C70.3,35 73,37.7 73,41 L73,67 C73,70.3 70.3,73 67,73 L41,73 C37.7,73 35,70.3 35,67 Z" />
+        <!-- Main Photo Card (rounded rect x=34, y=34, w=38, h=38, rx/ry=6) -->
+        <path
+            android:fillColor="#FFE082"
+            android:pathData="M34,40 C34,36.7 36.7,34 40,34 L66,34 C69.3,34 72,36.7 72,40 L72,66 C72,69.3 69.3,72 66,72 L40,72 C36.7,72 34,69.3 34,66 Z" />
+        <!-- Sunset Sun (circle cx=58, cy=44, r=5) -->
+        <path
+            android:fillColor="#FF7043"
+            android:pathData="M58,39 A5,5 0 1,1 57.99,39 Z" />
+        <!-- Double Mountains -->
+        <path
+            android:pathData="M36,68 L48,50 L58,62 L64,56 L70,68 Z"
+            android:fillColor="#FFB300" />
+    </group>
+    
+    <!-- Refresh / Shuffle indicator in the center of the card -->
+    <group android:translateX="2" android:translateY="2">
+        <!-- Circle cx=54, cy=54, r=10 -->
+        <path
+            android:fillColor="#6200EE"
+            android:pathData="M54,44 A10,10 0 1,1 53.99,44 Z" />
+        <!-- Refresh arrows inside circle -->
+        <path
+            android:pathData="M54,49 A4,4 0 1,1 50,53 L51,53 A3,3 0 1,0 54,51 Z"
+            android:fillColor="#FFFFFF" />
+        <!-- Miniature pointer arrow tip -->
+        <path
+            android:pathData="M50,51 L53,53 L50,55 Z"
+            android:fillColor="#FFFFFF" />
+    </group>
+</vector>

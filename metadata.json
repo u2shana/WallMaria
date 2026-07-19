@@ -1,0 +1,6 @@
+{
+  "name": "Wallpaper Changer",
+  "description": "选择一个本地文件夹并自动/定时随机更换主屏幕/锁定屏幕壁纸",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
