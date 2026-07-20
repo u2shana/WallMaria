@@ -1,7 +1,10 @@
 package com.example.wallpaper
 
 import android.app.WallpaperColors
+import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.content.SharedPreferences
 import android.graphics.Bitmap
 import android.graphics.Canvas
@@ -18,6 +21,7 @@ import android.view.MotionEvent
 import android.view.SurfaceHolder
 import android.view.ViewConfiguration
 import androidx.annotation.RequiresApi
+import androidx.core.content.ContextCompat
 import com.example.data.AppDatabase
 import com.example.data.WallpaperRepository
 import com.example.utils.ChangeResult
@@ -55,7 +59,6 @@ class DoubleTapWallpaperService : WallpaperService() {
         private var surfaceReady = false
         private var destroyed = false
         private var frameScheduled = false
-        private var lastFrameNanos = 0L
         private var stateInvalidated = true
         private var desiredState = WallpaperHelper.getLiveWallpaperState(this@DoubleTapWallpaperService)
         private var decodedBitmap: Bitmap? = null
@@ -82,6 +85,19 @@ class DoubleTapWallpaperService : WallpaperService() {
         private var downX = 0f
         private var downY = 0f
         private var dragging = false
+        private var screenOnReceiverRegistered = false
+
+        private val screenOnReceiver = object : BroadcastReceiver() {
+            override fun onReceive(context: Context, intent: Intent) {
+                if (intent.action != Intent.ACTION_SCREEN_ON) return
+                postToMain {
+                    if (destroyed || !visible) return@postToMain
+                    needsPresent = true
+                    scheduleFrame(replacePending = true)
+                    catchUpOverdueTimer()
+                }
+            }
+        }
 
         private val stateListener =
             SharedPreferences.OnSharedPreferenceChangeListener { _, _ ->
@@ -103,15 +119,6 @@ class DoubleTapWallpaperService : WallpaperService() {
             frameScheduled = false
             if (destroyed || !visible) return@FrameCallback
 
-            if (lastFrameNanos != 0L &&
-                WallpaperRenderPolicy.resumedAfterPause(lastFrameNanos, frameTimeNanos)
-            ) {
-                // A display wake can resume VSYNC without another visibility callback.
-                needsPresent = true
-                catchUpOverdueTimer()
-            }
-            lastFrameNanos = frameTimeNanos
-
             if (stateInvalidated) refreshDesiredState()
             if (surfaceReady) {
                 val frame = surfaceHolder.surfaceFrame
@@ -122,10 +129,9 @@ class DoubleTapWallpaperService : WallpaperService() {
                     }
                 }
             }
-            val retryImmediately = needsPresent && decodeJob?.isActive != true
-            scheduleFrame(
-                if (retryImmediately) 0L else WallpaperRenderPolicy.FRAME_HEARTBEAT_DELAY_MS
-            )
+            if (WallpaperRenderPolicy.shouldContinueFrameLoop(transitionActive)) {
+                scheduleFrame()
+            }
         }
 
         override fun onCreate(surfaceHolder: SurfaceHolder) {
@@ -135,6 +141,13 @@ class DoubleTapWallpaperService : WallpaperService() {
                 this@DoubleTapWallpaperService,
                 stateListener
             )
+            ContextCompat.registerReceiver(
+                this@DoubleTapWallpaperService,
+                screenOnReceiver,
+                IntentFilter(Intent.ACTION_SCREEN_ON),
+                ContextCompat.RECEIVER_EXPORTED
+            )
+            screenOnReceiverRegistered = true
             desiredState = WallpaperHelper.getLiveWallpaperState(this@DoubleTapWallpaperService)
             stateInvalidated = false
         }
@@ -146,6 +159,10 @@ class DoubleTapWallpaperService : WallpaperService() {
             mainHandler.removeCallbacksAndMessages(null)
             preferences?.let {
                 WallpaperHelper.unregisterLiveWallpaperStateListener(it, stateListener)
+            }
+            if (screenOnReceiverRegistered) {
+                unregisterReceiver(screenOnReceiver)
+                screenOnReceiverRegistered = false
             }
             decodeJob?.cancel()
             changeJob?.cancel()
@@ -167,7 +184,6 @@ class DoubleTapWallpaperService : WallpaperService() {
             super.onVisibilityChanged(visible)
             this.visible = visible
             if (visible) {
-                lastFrameNanos = 0L
                 needsPresent = true
                 scheduleFrame(replacePending = true)
                 catchUpOverdueTimer()
@@ -193,6 +209,8 @@ class DoubleTapWallpaperService : WallpaperService() {
         override fun onSurfaceDestroyed(holder: SurfaceHolder) {
             surfaceReady = false
             decodeJob?.cancel()
+            frameScheduled = false
+            choreographer.removeFrameCallback(frameCallback)
             super.onSurfaceDestroyed(holder)
         }
 
