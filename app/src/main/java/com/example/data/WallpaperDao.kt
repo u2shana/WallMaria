@@ -17,6 +17,15 @@ interface WallpaperDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun saveConfig(config: WallpaperConfig)
 
+    @Query(
+        """UPDATE config
+           SET lastAppliedWallpaperUri = :uri,
+               lastAppliedWallpaperName = :name,
+               shufflePlayedUris = :shufflePlayedUris
+           WHERE id = 1"""
+    )
+    suspend fun updateAppliedWallpaper(uri: String, name: String, shufflePlayedUris: String)
+
     @Query("SELECT * FROM wallpaper_logs ORDER BY timestamp DESC LIMIT 50")
     fun getLogsFlow(): Flow<List<WallpaperLog>>
 

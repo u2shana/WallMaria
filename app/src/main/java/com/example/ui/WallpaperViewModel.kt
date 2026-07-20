@@ -11,8 +11,13 @@ import com.example.data.AppDatabase
 import com.example.data.WallpaperConfig
 import com.example.data.WallpaperLog
 import com.example.data.WallpaperRepository
+import com.example.service.UnlockMonitorService
+import com.example.utils.ChangeResult
+import com.example.utils.ChangeTrigger
+import com.example.utils.WallpaperChangeExecutor
+import com.example.utils.WallpaperCatalog
 import com.example.utils.WallpaperHelper
-import com.example.utils.WorkManagerHelper
+import com.example.utils.WallpaperMinuteTimer
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -54,15 +59,32 @@ class WallpaperViewModel(application: Application) : AndroidViewModel(applicatio
 
     sealed interface UserEvent {
         data class ShowSnackbar(val message: String) : UserEvent
+        data object LaunchDoubleTapWallpaperSetup : UserEvent
     }
 
     init {
         viewModelScope.launch {
+            var lastUnlockEnabled: Boolean? = null
+            var minuteTimerRestored = false
             repository.configFlow.collect { config ->
-                if (config != null && !config.folderUri.isNullOrEmpty()) {
-                    if (scannedWallpapers.value.isEmpty() && !_isScanning.value) {
-                        scanFolder(config.folderUri)
-                    }
+                if (config == null) return@collect
+
+                if (!minuteTimerRestored) {
+                    WallpaperMinuteTimer.restore(getApplication(), config)
+                    minuteTimerRestored = true
+                }
+
+                val unlockEnabled = config.isUnlockChangeEnabled
+                if (lastUnlockEnabled != unlockEnabled) {
+                    UnlockMonitorService.setEnabled(getApplication(), unlockEnabled)
+                    lastUnlockEnabled = unlockEnabled
+                }
+
+                if (!config.folderUri.isNullOrEmpty() &&
+                    scannedWallpapers.value.isEmpty() &&
+                    !_isScanning.value
+                ) {
+                    scanFolder(config.folderUri)
                 }
             }
         }
@@ -79,7 +101,15 @@ class WallpaperViewModel(application: Application) : AndroidViewModel(applicatio
                 val currentConfig = repository.getConfig()
                 val updatedConfig = currentConfig.copy(
                     folderUri = uri.toString(),
-                    folderName = folderName ?: "壁纸文件夹"
+                    folderName = folderName ?: "壁纸文件夹",
+                    lastAppliedWallpaperUri = null,
+                    lastAppliedWallpaperName = null,
+                    shufflePlayedUris = "[]",
+                    timerScheduleVersion = if (currentConfig.isAutoChangeEnabled) {
+                        WallpaperMinuteTimer.nextScheduleVersion(currentConfig.timerScheduleVersion)
+                    } else {
+                        currentConfig.timerScheduleVersion
+                    }
                 )
                 repository.saveConfig(updatedConfig)
                 
@@ -87,7 +117,7 @@ class WallpaperViewModel(application: Application) : AndroidViewModel(applicatio
                 scanFolder(uri.toString())
                 
                 if (updatedConfig.isAutoChangeEnabled) {
-                    WorkManagerHelper.scheduleWallpaperChanger(context, updatedConfig.timerIntervalMinutes)
+                    WallpaperMinuteTimer.restart(context, updatedConfig)
                 }
             }
         } catch (e: Exception) {
@@ -104,7 +134,7 @@ class WallpaperViewModel(application: Application) : AndroidViewModel(applicatio
             val context = getApplication<Application>()
             val images = withContext(Dispatchers.IO) {
                 try {
-                    WallpaperHelper.listImageFiles(context, uriStr)
+                    WallpaperCatalog.getImages(context, uriStr, forceRefresh = true)
                 } catch (e: Exception) {
                     e.printStackTrace()
                     emptyList()
@@ -118,14 +148,108 @@ class WallpaperViewModel(application: Application) : AndroidViewModel(applicatio
     fun setTimerInterval(minutes: Int) {
         viewModelScope.launch {
             val currentConfig = repository.getConfig()
-            val updatedConfig = currentConfig.copy(timerIntervalMinutes = minutes)
+            val validMinutes = WallpaperMinuteTimer.normalizeInterval(minutes)
+            val updatedConfig = currentConfig.copy(
+                timerIntervalMinutes = validMinutes,
+                timerScheduleVersion = WallpaperMinuteTimer.nextScheduleVersion(
+                    currentConfig.timerScheduleVersion
+                )
+            )
             repository.saveConfig(updatedConfig)
-            
+
             if (updatedConfig.isAutoChangeEnabled && !updatedConfig.folderUri.isNullOrEmpty()) {
-                WorkManagerHelper.scheduleWallpaperChanger(getApplication(), minutes)
-                _uiEvent.emit(UserEvent.ShowSnackbar("刷新周期已配置为 ${minutes} 分钟"))
+                WallpaperMinuteTimer.restart(getApplication(), updatedConfig)
+                _uiEvent.emit(UserEvent.ShowSnackbar("刷新周期已配置为 ${validMinutes} 分钟"))
             } else {
-                _uiEvent.emit(UserEvent.ShowSnackbar("刷新周期设置为 ${minutes} 分钟"))
+                WallpaperMinuteTimer.stop(getApplication())
+                _uiEvent.emit(UserEvent.ShowSnackbar("刷新周期设置为 ${validMinutes} 分钟"))
+            }
+        }
+    }
+
+    fun setChangeOrder(order: Int) {
+        viewModelScope.launch {
+            val currentConfig = repository.getConfig()
+            repository.saveConfig(
+                currentConfig.copy(changeOrder = order, shufflePlayedUris = "[]")
+            )
+            _uiEvent.emit(UserEvent.ShowSnackbar("更换顺序已更新"))
+        }
+    }
+
+    fun setFitMode(mode: Int) {
+        viewModelScope.launch {
+            val currentConfig = repository.getConfig()
+            repository.saveConfig(currentConfig.copy(fitMode = mode))
+            WallpaperHelper.prepareLiveWallpaper(
+                getApplication(),
+                currentConfig.lastAppliedWallpaperUri,
+                mode
+            )
+            _uiEvent.emit(UserEvent.ShowSnackbar("图片适配模式已更新"))
+        }
+    }
+
+    fun toggleUnlockChange(enabled: Boolean) {
+        viewModelScope.launch {
+            val currentConfig = repository.getConfig()
+            if (enabled && currentConfig.folderUri.isNullOrEmpty()) {
+                _uiEvent.emit(UserEvent.ShowSnackbar("请先配置壁纸文件夹"))
+                return@launch
+            }
+            // Service start/stop is driven only by configFlow when the flag actually changes.
+            repository.saveConfig(currentConfig.copy(isUnlockChangeEnabled = enabled))
+            _uiEvent.emit(
+                UserEvent.ShowSnackbar(if (enabled) "解锁后更换已开启" else "解锁后更换已关闭")
+            )
+        }
+    }
+
+    fun toggleDoubleTapChange(enabled: Boolean) {
+        viewModelScope.launch {
+            val currentConfig = repository.getConfig()
+            if (enabled && currentConfig.folderUri.isNullOrEmpty()) {
+                _uiEvent.emit(UserEvent.ShowSnackbar("请先配置壁纸文件夹"))
+                return@launch
+            }
+            repository.saveConfig(currentConfig.copy(isDoubleTapChangeEnabled = enabled))
+            if (enabled) {
+                WallpaperHelper.prepareLiveWallpaper(
+                    getApplication(),
+                    currentConfig.lastAppliedWallpaperUri,
+                    currentConfig.fitMode
+                )
+                if (WallpaperHelper.isDoubleTapWallpaperActive(getApplication())) {
+                    _uiEvent.emit(UserEvent.ShowSnackbar("桌面双击更换已开启"))
+                } else {
+                    _uiEvent.emit(UserEvent.LaunchDoubleTapWallpaperSetup)
+                }
+            } else {
+                _uiEvent.emit(UserEvent.ShowSnackbar("桌面双击更换已关闭"))
+            }
+        }
+    }
+
+    fun toggleChangeNotifications(enabled: Boolean) {
+        viewModelScope.launch {
+            val currentConfig = repository.getConfig()
+            repository.saveConfig(currentConfig.copy(isChangeNotificationEnabled = enabled))
+            _uiEvent.emit(
+                UserEvent.ShowSnackbar(if (enabled) "更换通知已开启" else "更换通知已关闭")
+            )
+        }
+    }
+
+    fun syncDoubleTapWallpaperState() {
+        viewModelScope.launch {
+            val currentConfig = repository.getConfig()
+            if (!currentConfig.isDoubleTapChangeEnabled) return@launch
+            val active = WallpaperHelper.isDoubleTapWallpaperActive(getApplication())
+            if (!active) {
+                repository.saveConfig(currentConfig.copy(isDoubleTapChangeEnabled = false))
+                _uiEvent.emit(UserEvent.ShowSnackbar("未启用动态壁纸，桌面双击更换已关闭"))
+            } else {
+                _uiEvent.emit(UserEvent.ShowSnackbar("桌面双击更换已开启"))
             }
         }
     }
@@ -147,15 +271,23 @@ class WallpaperViewModel(application: Application) : AndroidViewModel(applicatio
                 return@launch
             }
 
-            val updatedConfig = currentConfig.copy(isAutoChangeEnabled = enabled)
+            val updatedConfig = currentConfig.copy(
+                isAutoChangeEnabled = enabled,
+                timerIntervalMinutes = WallpaperMinuteTimer.normalizeInterval(
+                    currentConfig.timerIntervalMinutes
+                ),
+                timerScheduleVersion = WallpaperMinuteTimer.nextScheduleVersion(
+                    currentConfig.timerScheduleVersion
+                )
+            )
             repository.saveConfig(updatedConfig)
 
             val context = getApplication<Application>()
             if (enabled) {
-                WorkManagerHelper.scheduleWallpaperChanger(context, updatedConfig.timerIntervalMinutes)
+                WallpaperMinuteTimer.restart(context, updatedConfig)
                 _uiEvent.emit(UserEvent.ShowSnackbar("定时轮播已开启! (轮播间隔: ${updatedConfig.timerIntervalMinutes} 分钟)"))
             } else {
-                WorkManagerHelper.cancelWallpaperChanger(context)
+                WallpaperMinuteTimer.stop(context)
                 _uiEvent.emit(UserEvent.ShowSnackbar("定时自动更换已关闭"))
             }
         }
@@ -164,107 +296,55 @@ class WallpaperViewModel(application: Application) : AndroidViewModel(applicatio
     fun changeWallpaperNow() {
         viewModelScope.launch {
             val currentConfig = repository.getConfig()
-            val folderUriStr = currentConfig.folderUri
-            if (folderUriStr.isNullOrEmpty()) {
-                _uiEvent.emit(UserEvent.ShowSnackbar("请先配置壁纸文件夹!"))
+            if (currentConfig.folderUri.isNullOrEmpty()) {
+                _uiEvent.emit(UserEvent.ShowSnackbar("请先配置壁纸文件夹"))
                 return@launch
             }
 
-            val images = _scannedWallpapers.value
-            if (images.isEmpty()) {
-                _isScanning.value = true
-                val scanned = withContext(Dispatchers.IO) {
-                    WallpaperHelper.listImageFiles(getApplication(), folderUriStr)
-                }
-                _scannedWallpapers.value = scanned
-                _isScanning.value = false
-                
-                if (scanned.isEmpty()) {
-                    _uiEvent.emit(UserEvent.ShowSnackbar("所选文件夹中没有任何图片!"))
-                    return@launch
-                }
+            val context = getApplication<Application>()
+            // Same gate as double-tap: ensure our live wallpaper is the active one.
+            if (!WallpaperHelper.isDoubleTapWallpaperActive(context)) {
+                WallpaperHelper.prepareLiveWallpaper(
+                    context,
+                    currentConfig.lastAppliedWallpaperUri,
+                    currentConfig.fitMode
+                )
+                _uiEvent.emit(UserEvent.LaunchDoubleTapWallpaperSetup)
+                return@launch
             }
 
-            val randomImage = _scannedWallpapers.value.random()
-            val uri = randomImage.uri
-            val name = randomImage.name ?: "未命名图片"
-
-            _uiEvent.emit(UserEvent.ShowSnackbar("正在提取并设置新壁纸..."))
-
-            val success = withContext(Dispatchers.IO) {
-                WallpaperHelper.applyWallpaper(getApplication(), uri, currentConfig.applyTarget)
-            }
-
-            if (success) {
-                val updatedConfig = currentConfig.copy(
-                    lastAppliedWallpaperUri = uri.toString(),
-                    lastAppliedWallpaperName = name
-                )
-                repository.saveConfig(updatedConfig)
-
-                repository.insertLog(
-                    WallpaperLog(
-                        fileName = name,
-                        fileUri = uri.toString(),
-                        applyTarget = getTargetName(currentConfig.applyTarget),
-                        status = "成功 (点击随机)"
-                    )
-                )
-                _uiEvent.emit(UserEvent.ShowSnackbar("更换成功: $name"))
-            } else {
-                repository.insertLog(
-                    WallpaperLog(
-                        fileName = name,
-                        fileUri = uri.toString(),
-                        applyTarget = getTargetName(currentConfig.applyTarget),
-                        status = "失败 (手动更换错误)"
-                    )
-                )
-                _uiEvent.emit(UserEvent.ShowSnackbar("设置失败，请检查系统壁纸服务。"))
+            _uiEvent.emit(UserEvent.ShowSnackbar("正在设置下一张..."))
+            when (val result = WallpaperChangeExecutor.applyNext(
+                context, repository, ChangeTrigger.MANUAL
+            )) {
+                is ChangeResult.Applied -> {
+                    _uiEvent.emit(UserEvent.ShowSnackbar("更换成功: ${result.fileName}"))
+                    scanCurrentFolder()
+                }
+                ChangeResult.NoImages -> _uiEvent.emit(UserEvent.ShowSnackbar("所选文件夹中没有任何图片"))
+                ChangeResult.Skipped -> _uiEvent.emit(UserEvent.ShowSnackbar("请先配置壁纸文件夹"))
+                is ChangeResult.Failed -> _uiEvent.emit(UserEvent.ShowSnackbar("设置失败，请检查系统壁纸服务"))
             }
         }
     }
 
     fun applySpecificWallpaper(randomImage: DocumentFile) {
         viewModelScope.launch {
-            val currentConfig = repository.getConfig()
             val uri = randomImage.uri
             val name = randomImage.name ?: "未命名图片"
 
             _uiEvent.emit(UserEvent.ShowSnackbar("正在将 [ $name ] 设为壁纸..."))
 
-            val success = withContext(Dispatchers.IO) {
-                WallpaperHelper.applyWallpaper(getApplication(), uri, currentConfig.applyTarget)
-            }
-
-            if (success) {
-                val updatedConfig = currentConfig.copy(
-                    lastAppliedWallpaperUri = uri.toString(),
-                    lastAppliedWallpaperName = name
-                )
-                repository.saveConfig(updatedConfig)
-
-                repository.insertLog(
-                    WallpaperLog(
-                        fileName = name,
-                        fileUri = uri.toString(),
-                        applyTarget = getTargetName(currentConfig.applyTarget),
-                        status = "成功 (指定设置)"
-                    )
-                )
-                _uiEvent.emit(UserEvent.ShowSnackbar("更换成功! 已将 [ $name ] 设定为壁纸。"))
-            } else {
-                repository.insertLog(
-                    WallpaperLog(
-                        fileName = name,
-                        fileUri = uri.toString(),
-                        applyTarget = getTargetName(currentConfig.applyTarget),
-                        status = "失败 (指定设置错误)"
-                    )
-                )
-                _uiEvent.emit(UserEvent.ShowSnackbar("设置失败。"))
+            when (WallpaperChangeExecutor.applySpecific(getApplication(), repository, uri, name)) {
+                is ChangeResult.Applied -> _uiEvent.emit(UserEvent.ShowSnackbar("更换成功! 已将 [ $name ] 设定为壁纸。"))
+                else -> _uiEvent.emit(UserEvent.ShowSnackbar("设置失败。"))
             }
         }
+    }
+
+    private fun scanCurrentFolder() {
+        val uri = configState.value?.folderUri ?: return
+        scanFolder(uri)
     }
 
     fun clearLogHistory() {

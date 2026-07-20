@@ -14,6 +14,10 @@ class WallpaperRepository(private val dao: WallpaperDao) {
         dao.saveConfig(config)
     }
 
+    suspend fun updateAppliedWallpaper(uri: String, name: String, shufflePlayedUris: String) {
+        dao.updateAppliedWallpaper(uri, name, shufflePlayedUris)
+    }
+
     suspend fun insertLog(log: WallpaperLog) {
         dao.insertLog(log)
     }

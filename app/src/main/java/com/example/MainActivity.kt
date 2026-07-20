@@ -1,12 +1,16 @@
 package com.example
 
 import android.Manifest
+import android.app.WallpaperManager
+import android.content.ComponentName
 import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
@@ -20,11 +24,15 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items as gridItems
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -32,6 +40,10 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -46,6 +58,7 @@ import com.example.data.WallpaperConfig
 import com.example.data.WallpaperLog
 import com.example.ui.WallpaperViewModel
 import com.example.ui.theme.MyApplicationTheme
+import com.example.wallpaper.DoubleTapWallpaperService
 import kotlinx.coroutines.flow.collectLatest
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -59,12 +72,11 @@ class MainActivity : ComponentActivity() {
             MyApplicationTheme {
                 Scaffold(
                     modifier = Modifier.fillMaxSize(),
-                    contentWindowInsets = WindowInsets.safeDrawing
-                ) { innerPadding ->
+                    containerColor = Color.Transparent,
+                    contentWindowInsets = WindowInsets(0, 0, 0, 0)
+                ) {
                     WallpaperChangerScreen(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .padding(innerPadding)
+                        modifier = Modifier.fillMaxSize()
                     )
                 }
             }
@@ -82,11 +94,18 @@ fun WallpaperChangerScreen(
     val logs by viewModel.logsState.collectAsStateWithLifecycle()
     val scannedWallpapers by viewModel.scannedWallpapers.collectAsStateWithLifecycle()
     val isScanning by viewModel.isScanning.collectAsStateWithLifecycle()
+    val statusBarHeight = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+    val navigationBarHeight = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
 
     val snackbarHostState = remember { SnackbarHostState() }
     
     // Log visibility toggle
     var showLogs by remember { mutableStateOf(false) }
+    var showWallpaperLibrary by rememberSaveable { mutableStateOf(false) }
+    var intervalText by rememberSaveable { mutableStateOf("15") }
+    LaunchedEffect(config?.timerIntervalMinutes) {
+        config?.timerIntervalMinutes?.let { intervalText = it.toString() }
+    }
 
     // Result contract for selecting directory from Storage Access Framework (SAF)
     val openDocumentTreeLauncher = rememberLauncherForActivityResult(
@@ -104,6 +123,12 @@ fun WallpaperChangerScreen(
         contract = ActivityResultContracts.RequestPermission()
     ) { _ -> }
 
+    val liveWallpaperLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) {
+        viewModel.syncDoubleTapWallpaperState()
+    }
+
     // Collecting viewModel events
     LaunchedEffect(viewModel.uiEvent) {
         viewModel.uiEvent.collectLatest { event ->
@@ -114,8 +139,37 @@ fun WallpaperChangerScreen(
                         duration = SnackbarDuration.Short
                     )
                 }
+                WallpaperViewModel.UserEvent.LaunchDoubleTapWallpaperSetup -> {
+                    val intent = Intent(WallpaperManager.ACTION_CHANGE_LIVE_WALLPAPER).apply {
+                        putExtra(
+                            WallpaperManager.EXTRA_LIVE_WALLPAPER_COMPONENT,
+                            ComponentName(context, DoubleTapWallpaperService::class.java)
+                        )
+                    }
+                    runCatching { liveWallpaperLauncher.launch(intent) }
+                        .onFailure {
+                            viewModel.toggleDoubleTapChange(false)
+                            snackbarHostState.showSnackbar("系统无法打开动态壁纸设置")
+                        }
+                }
             }
         }
+    }
+
+    BackHandler(enabled = showWallpaperLibrary) {
+        showWallpaperLibrary = false
+    }
+
+    if (showWallpaperLibrary) {
+        WallpaperLibraryScreen(
+            modifier = modifier,
+            config = config,
+            wallpapers = scannedWallpapers,
+            isScanning = isScanning,
+            viewModel = viewModel,
+            onBack = { showWallpaperLibrary = false }
+        )
+        return@WallpaperChangerScreen
     }
 
     Box(
@@ -132,11 +186,14 @@ fun WallpaperChangerScreen(
             )
     ) {
         LazyColumn(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(bottom = 16.dp),
+            modifier = Modifier.fillMaxSize(),
             verticalArrangement = Arrangement.spacedBy(16.dp),
-            contentPadding = PaddingValues(16.dp)
+            contentPadding = PaddingValues(
+                start = 16.dp,
+                top = statusBarHeight + 16.dp,
+                end = 16.dp,
+                bottom = navigationBarHeight + 16.dp
+            )
         ) {
             // 1. Beautiful Header Title in Glassmorphism Style
             item {
@@ -145,7 +202,7 @@ fun WallpaperChangerScreen(
                         .fillMaxWidth()
                         .padding(top = 16.dp, bottom = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
+                    horizontalArrangement = Arrangement.Start
                 ) {
                     Column {
                         Text(
@@ -161,29 +218,6 @@ fun WallpaperChangerScreen(
                             color = Color.White,
                             style = MaterialTheme.typography.headlineMedium,
                             fontWeight = FontWeight.SemiBold
-                        )
-                    }
-                    
-                    // Styled settings badge matching HTML buttons
-                    Box(
-                        modifier = Modifier
-                            .size(44.dp)
-                            .background(
-                                color = Color.White.copy(alpha = 0.08f),
-                                shape = RoundedCornerShape(12.dp)
-                            )
-                            .border(
-                                width = 1.dp,
-                                color = Color.White.copy(alpha = 0.15f),
-                                shape = RoundedCornerShape(12.dp)
-                            ),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Settings,
-                            contentDescription = "Setting Icon",
-                            tint = Color.White,
-                            modifier = Modifier.size(20.dp)
                         )
                     }
                 }
@@ -208,7 +242,11 @@ fun WallpaperChangerScreen(
                                 model = Uri.parse(config?.lastAppliedWallpaperUri),
                                 contentDescription = "当前壁纸预览",
                                 modifier = Modifier.fillMaxSize(),
-                                contentScale = ContentScale.Crop
+                                contentScale = when (config?.fitMode) {
+                                    WallpaperConfig.FIT_INSIDE -> ContentScale.Fit
+                                    WallpaperConfig.FIT_STRETCH -> ContentScale.FillBounds
+                                    else -> ContentScale.Crop
+                                }
                             )
                             Box(
                                 modifier = Modifier
@@ -423,6 +461,19 @@ fun WallpaperChangerScreen(
                                 style = MaterialTheme.typography.bodySmall,
                                 color = Color.White.copy(alpha = 0.6f)
                             )
+                            Spacer(modifier = Modifier.height(8.dp))
+                            FilledTonalButton(
+                                onClick = { showWallpaperLibrary = true },
+                                modifier = Modifier.fillMaxWidth(),
+                                colors = ButtonDefaults.filledTonalButtonColors(
+                                    containerColor = Color.White.copy(alpha = 0.08f),
+                                    contentColor = Color.White
+                                )
+                            ) {
+                                Icon(Icons.Default.List, contentDescription = null)
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text("打开壁纸内容预览")
+                            }
                         }
                     }
                 }
@@ -499,13 +550,75 @@ fun WallpaperChangerScreen(
 
                         Spacer(modifier = Modifier.height(16.dp))
 
-                        // Massive shuffle instant apply trigger
+                        Text(
+                            text = "更换顺序",
+                            style = MaterialTheme.typography.bodySmall,
+                            fontWeight = FontWeight.Medium,
+                            color = Color.White.copy(alpha = 0.6f)
+                        )
+                        Spacer(modifier = Modifier.height(8.dp))
+                        val orderOptions = listOf(
+                            WallpaperConfig.ORDER_SHUFFLE to "随机洗牌",
+                            WallpaperConfig.ORDER_NAME_ASC to "名称正序",
+                            WallpaperConfig.ORDER_NAME_DESC to "名称倒序",
+                            WallpaperConfig.ORDER_MODIFIED_ASC to "修改时间正序",
+                            WallpaperConfig.ORDER_MODIFIED_DESC to "修改时间倒序"
+                        )
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            orderOptions.chunked(3).forEach { rowOptions ->
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    rowOptions.forEach { (order, label) ->
+                                        val selected = (config?.changeOrder ?: WallpaperConfig.ORDER_SHUFFLE) == order
+                                        ChoiceChip(
+                                            selected = selected,
+                                            label = label,
+                                            modifier = Modifier.weight(1f),
+                                            onClick = { viewModel.setChangeOrder(order) }
+                                        )
+                                    }
+                                    repeat(3 - rowOptions.size) { Spacer(modifier = Modifier.weight(1f)) }
+                                }
+                            }
+                        }
+
+                        Spacer(modifier = Modifier.height(16.dp))
+                        Text(
+                            text = "图片适配模式",
+                            style = MaterialTheme.typography.bodySmall,
+                            fontWeight = FontWeight.Medium,
+                            color = Color.White.copy(alpha = 0.6f)
+                        )
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            listOf(
+                                WallpaperConfig.FIT_CENTER_CROP to "居中",
+                                WallpaperConfig.FIT_INSIDE to "适应",
+                                WallpaperConfig.FIT_STRETCH to "拉伸"
+                            ).forEach { (mode, label) ->
+                                val selected = (config?.fitMode ?: WallpaperConfig.FIT_CENTER_CROP) == mode
+                                ChoiceChip(
+                                    selected = selected,
+                                    label = label,
+                                    modifier = Modifier.weight(1f),
+                                    onClick = { viewModel.setFitMode(mode) }
+                                )
+                            }
+                        }
+
+                        Spacer(modifier = Modifier.height(16.dp))
+
                         Button(
                             onClick = { viewModel.changeWallpaperNow() },
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .height(52.dp),
-                            enabled = !config?.folderUri.isNullOrEmpty() && scannedWallpapers.isNotEmpty(),
+                            enabled = !config?.folderUri.isNullOrEmpty(),
                             shape = RoundedCornerShape(26.dp),
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = Color(0xFFD0BCFF),
@@ -519,12 +632,12 @@ fun WallpaperChangerScreen(
                             ) {
                                 Icon(
                                     imageVector = Icons.Default.Refresh,
-                                    contentDescription = "随机",
+                                    contentDescription = "更换",
                                     modifier = Modifier.size(20.dp)
                                 )
                                 Spacer(modifier = Modifier.width(8.dp))
                                 Text(
-                                    text = "立即随机换一张",
+                                    text = "立即更换",
                                     style = MaterialTheme.typography.bodyLarge,
                                     fontWeight = FontWeight.Bold
                                 )
@@ -555,7 +668,7 @@ fun WallpaperChangerScreen(
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = "定时自动更换壁纸",
+                                    text = "定时更换",
                                     style = MaterialTheme.typography.titleMedium,
                                     fontWeight = FontWeight.Bold,
                                     color = Color(0xFFD0BCFF)
@@ -569,14 +682,6 @@ fun WallpaperChangerScreen(
                             Switch(
                                 checked = config?.isAutoChangeEnabled ?: false,
                                 onCheckedChange = { checked ->
-                                    if (checked) {
-                                        // Request notification permission if Android 13+
-                                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                                            if (ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
-                                                requestPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-                                            }
-                                        }
-                                    }
                                     viewModel.toggleAutoChange(checked)
                                 },
                                 colors = SwitchDefaults.colors(
@@ -590,150 +695,118 @@ fun WallpaperChangerScreen(
 
                         Spacer(modifier = Modifier.height(16.dp))
 
-                        // Interval slider or selection chips
                         Text(
-                            text = "选择更换周期频次：",
+                            text = "自定义更换间隔",
                             style = MaterialTheme.typography.bodySmall,
                             fontWeight = FontWeight.Medium,
                             color = Color.White.copy(alpha = 0.6f)
                         )
                         Spacer(modifier = Modifier.height(10.dp))
-
-                        val intervals = listOf(
-                            15 to "15分钟",
-                            30 to "30分钟",
-                            60 to "1小时",
-                            180 to "3小时",
-                            360 to "6小时",
-                            720 to "12小时",
-                            1440 to "1天"
-                        )
-
-                        // Scrollable Row for intervals
                         Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(50.dp)
-                                .animateContentSize(),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            intervals.forEach { (minutes, label) ->
-                                val selected = (config?.timerIntervalMinutes ?: 15) == minutes
-                                ChoiceChip(
-                                    selected = selected,
-                                    label = label,
-                                    modifier = Modifier.weight(1f),
-                                    onClick = { viewModel.setTimerInterval(minutes) }
+                            val parsedInterval = intervalText.toIntOrNull()
+                            OutlinedTextField(
+                                value = intervalText,
+                                onValueChange = { value ->
+                                    if (value.length <= 6 && value.all(Char::isDigit)) {
+                                        intervalText = value
+                                    }
+                                },
+                                modifier = Modifier.weight(1f),
+                                singleLine = true,
+                                suffix = { Text("分钟") },
+                                 isError = parsedInterval != null && parsedInterval < 1,
+                                keyboardOptions = KeyboardOptions(
+                                    keyboardType = KeyboardType.Number,
+                                    imeAction = ImeAction.Done
+                                ),
+                                keyboardActions = KeyboardActions(
+                                    onDone = {
+                                        parsedInterval?.let(viewModel::setTimerInterval)
+                                    }
+                                ),
+                                colors = OutlinedTextFieldDefaults.colors(
+                                    focusedTextColor = Color.White,
+                                    unfocusedTextColor = Color.White,
+                                    focusedBorderColor = Color(0xFFD0BCFF),
+                                    unfocusedBorderColor = Color.White.copy(alpha = 0.2f),
+                                    focusedSuffixColor = Color.White.copy(alpha = 0.7f),
+                                    unfocusedSuffixColor = Color.White.copy(alpha = 0.5f)
                                 )
+                            )
+                            Button(
+                                onClick = {
+                                    parsedInterval?.let(viewModel::setTimerInterval)
+                                },
+                                 enabled = parsedInterval != null && parsedInterval >= 1,
+                                modifier = Modifier.height(56.dp),
+                                shape = RoundedCornerShape(8.dp),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = Color(0xFFD0BCFF),
+                                    contentColor = Color(0xFF381E72)
+                                )
+                            ) {
+                                Text("应用", fontWeight = FontWeight.Bold)
                             }
                         }
 
                         Spacer(modifier = Modifier.height(12.dp))
+                        Text(
+                             text = "请输入正整数分钟。后台执行时间可能受系统省电策略影响。",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = Color.White.copy(alpha = 0.55f)
+                        )
 
-                        // Friendly warning/info banner styled as high fidelity glass
-                        Surface(
-                            modifier = Modifier.fillMaxWidth(),
-                            color = Color.White.copy(alpha = 0.04f),
-                            shape = RoundedCornerShape(16.dp),
-                            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.08f))
-                        ) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(14.dp),
-                                verticalAlignment = Alignment.Top
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.Info,
-                                    contentDescription = "提示",
-                                    tint = Color(0xFFD0BCFF),
-                                    modifier = Modifier.size(20.dp)
-                                )
-                                Spacer(modifier = Modifier.width(10.dp))
-                                Text(
-                                    text = "Android 系统为了延长电池续航，对后台周期性任务在系统底层作了极高优化，最快触发频率不可小于 15 分钟。定时开启后即使程序在后台完全退出仍可以静默更换。",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = Color.White.copy(alpha = 0.7f),
-                                    lineHeight = MaterialTheme.typography.bodySmall.lineHeight * 1.3f
-                                )
-                            }
-                        }
-                    }
-                }
-            }
+                        HorizontalDivider(
+                            modifier = Modifier.padding(vertical = 16.dp),
+                            color = Color.White.copy(alpha = 0.1f)
+                        )
 
-            // 6. Wallpaper Preview Grid - Embedded chunked row design
-            if (!config?.folderUri.isNullOrEmpty() && scannedWallpapers.isNotEmpty()) {
-                item {
-                    Text(
-                        text = "壁纸内容预览 (${scannedWallpapers.size})",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = Color.White,
-                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp)
-                    )
-                }
-
-                val chunkedImages = scannedWallpapers.chunked(3)
-                items(chunkedImages) { rowImages ->
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(vertical = 4.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        for (image in rowImages) {
-                            Card(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .aspectRatio(0.7f) // Vertical ratio looks beautiful for wallpaper preview
-                                    .clickable { viewModel.applySpecificWallpaper(image) }
-                                    .clip(RoundedCornerShape(16.dp)),
-                                shape = RoundedCornerShape(16.dp),
-                                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.15f)),
-                                colors = CardDefaults.cardColors(
-                                    containerColor = Color.White.copy(alpha = 0.08f)
-                                )
-                            ) {
-                                Box(modifier = Modifier.fillMaxSize()) {
-                                    AsyncImage(
-                                        model = image.uri,
-                                        contentDescription = image.name,
-                                        modifier = Modifier.fillMaxSize(),
-                                        contentScale = ContentScale.Crop
-                                    )
-                                    Box(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .align(Alignment.BottomCenter)
-                                            .background(Color.Black.copy(alpha = 0.6f))
-                                            .padding(6.dp)
-                                    ) {
-                                        Text(
-                                            text = image.name ?: "未命名",
-                                            color = Color.White,
-                                            style = MaterialTheme.typography.labelSmall,
-                                            fontWeight = FontWeight.Medium,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                            modifier = Modifier.align(Alignment.Center)
-                                        )
-                                    }
+                        ToggleSettingRow(
+                            title = "屏幕解锁后更换",
+                            checked = config?.isUnlockChangeEnabled ?: false,
+                            onCheckedChange = { checked ->
+                                if (checked && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                                    ContextCompat.checkSelfPermission(
+                                        context,
+                                        Manifest.permission.POST_NOTIFICATIONS
+                                    ) != PackageManager.PERMISSION_GRANTED
+                                ) {
+                                    requestPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
                                 }
+                                viewModel.toggleUnlockChange(checked)
                             }
-                        }
-                        // Fill remaining slots in current row
-                        val remainder = 3 - rowImages.size
-                        if (remainder > 0) {
-                            repeat(remainder) {
-                                Spacer(modifier = Modifier.weight(1f))
+                        )
+                        Spacer(modifier = Modifier.height(12.dp))
+                        ToggleSettingRow(
+                            title = "双击桌面空白处更换",
+                            checked = config?.isDoubleTapChangeEnabled ?: false,
+                            onCheckedChange = viewModel::toggleDoubleTapChange
+                        )
+                        Spacer(modifier = Modifier.height(12.dp))
+                        ToggleSettingRow(
+                            title = "更换完成通知",
+                            checked = config?.isChangeNotificationEnabled ?: true,
+                            onCheckedChange = { checked ->
+                                if (checked && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                                    ContextCompat.checkSelfPermission(
+                                        context,
+                                        Manifest.permission.POST_NOTIFICATIONS
+                                    ) != PackageManager.PERMISSION_GRANTED
+                                ) {
+                                    requestPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                }
+                                viewModel.toggleChangeNotifications(checked)
                             }
-                        }
+                        )
                     }
                 }
             }
 
-            // 7. Execution Logs (Collapsible Card Accordion)
+            // 6. Execution Logs (Collapsible Card Accordion)
             item {
                 Card(
                     modifier = Modifier.fillMaxWidth(),
@@ -841,7 +914,151 @@ fun WallpaperChangerScreen(
             hostState = snackbarHostState,
             modifier = Modifier
                 .align(Alignment.BottomCenter)
-                .padding(bottom = 16.dp)
+                .padding(bottom = navigationBarHeight + 16.dp)
+        )
+    }
+}
+
+@Composable
+fun WallpaperLibraryScreen(
+    modifier: Modifier = Modifier,
+    config: WallpaperConfig?,
+    wallpapers: List<DocumentFile>,
+    isScanning: Boolean,
+    viewModel: WallpaperViewModel,
+    onBack: () -> Unit
+) {
+    LaunchedEffect(config?.folderUri) {
+        config?.folderUri?.let(viewModel::scanFolder)
+    }
+
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .background(
+                Brush.verticalGradient(
+                    listOf(Color(0xFF351F49), Color(0xFF1E1029), Color(0xFF121316))
+                )
+            )
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .windowInsetsPadding(WindowInsets.statusBars)
+                .height(56.dp)
+                .padding(horizontal = 4.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            IconButton(onClick = onBack) {
+                Icon(Icons.Default.ArrowBack, contentDescription = "返回", tint = Color.White)
+            }
+            Text(
+                text = "壁纸内容 (${wallpapers.size})",
+                modifier = Modifier.weight(1f),
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.Bold,
+                color = Color.White
+            )
+            IconButton(
+                onClick = { config?.folderUri?.let(viewModel::scanFolder) },
+                enabled = !isScanning
+            ) {
+                if (isScanning) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(20.dp),
+                        strokeWidth = 2.dp,
+                        color = Color(0xFFD0BCFF)
+                    )
+                } else {
+                    Icon(Icons.Default.Refresh, contentDescription = "重新扫描", tint = Color.White)
+                }
+            }
+        }
+
+        if (wallpapers.isEmpty() && !isScanning) {
+            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                Text("文件夹中没有图片", color = Color.White.copy(alpha = 0.6f))
+            }
+        } else {
+            LazyVerticalGrid(
+                columns = GridCells.Fixed(3),
+                modifier = Modifier
+                    .fillMaxSize()
+                    .windowInsetsPadding(WindowInsets.navigationBars),
+                contentPadding = PaddingValues(12.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                gridItems(
+                    items = wallpapers,
+                    key = { it.uri.toString() }
+                ) { image ->
+                    Card(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .aspectRatio(0.7f)
+                            .clickable { viewModel.applySpecificWallpaper(image) },
+                        shape = RoundedCornerShape(8.dp),
+                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.12f)),
+                        colors = CardDefaults.cardColors(
+                            containerColor = Color.White.copy(alpha = 0.06f)
+                        )
+                    ) {
+                        Box(modifier = Modifier.fillMaxSize()) {
+                            AsyncImage(
+                                model = image.uri,
+                                contentDescription = image.name,
+                                modifier = Modifier.fillMaxSize(),
+                                contentScale = ContentScale.Crop
+                            )
+                            Text(
+                                text = image.name ?: "未命名",
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .align(Alignment.BottomCenter)
+                                    .background(Color.Black.copy(alpha = 0.65f))
+                                    .padding(horizontal = 6.dp, vertical = 5.dp),
+                                color = Color.White,
+                                style = MaterialTheme.typography.labelSmall,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                textAlign = TextAlign.Center
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun ToggleSettingRow(
+    title: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text = title,
+            modifier = Modifier.weight(1f),
+            style = MaterialTheme.typography.bodyMedium,
+            fontWeight = FontWeight.Medium,
+            color = Color.White
+        )
+        Switch(
+            checked = checked,
+            onCheckedChange = onCheckedChange,
+            colors = SwitchDefaults.colors(
+                checkedThumbColor = Color(0xFF381E72),
+                checkedTrackColor = Color(0xFFD0BCFF),
+                uncheckedThumbColor = Color.White.copy(alpha = 0.6f),
+                uncheckedTrackColor = Color.White.copy(alpha = 0.1f)
+            )
         )
     }
 }
@@ -859,9 +1076,7 @@ fun ChoiceChip(
         contentColor = if (selected) Color(0xFF381E72) else Color.White,
         shape = RoundedCornerShape(18.dp),
         border = if (selected) null else BorderStroke(1.dp, Color.White.copy(alpha = 0.1f)),
-        modifier = modifier
-            .height(36.dp)
-            .clickable { onClick() }
+        modifier = modifier.height(36.dp)
     ) {
         Box(
             modifier = Modifier.fillMaxSize(),

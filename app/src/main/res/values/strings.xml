@@ -1,3 +1,4 @@
 <resources>
     <string name="app_name">随机壁纸</string>
+    <string name="double_tap_wallpaper_description">支持双击切换的 WallFlow 动态壁纸</string>
 </resources>

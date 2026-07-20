@@ -1,40 +1,29 @@
 package com.example.utils
 
 import android.content.Context
-import androidx.work.ExistingPeriodicWorkPolicy
-import androidx.work.PeriodicWorkRequestBuilder
+import androidx.work.Data
+import androidx.work.ExistingWorkPolicy
+import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkManager
 import com.example.worker.WallpaperWorker
-import java.util.concurrent.TimeUnit
 
 object WorkManagerHelper {
-    private const val WORK_NAME = "PeriodicWallpaperChangerWork"
+    private const val IMMEDIATE_WORK_NAME = "ImmediateWallpaperChangerWork"
 
-    fun scheduleWallpaperChanger(context: Context, intervalMinutes: Int) {
-        val workManager = WorkManager.getInstance(context)
-        
-        if (intervalMinutes <= 0) {
-            workManager.cancelUniqueWork(WORK_NAME)
-            return
-        }
-
-        // WorkManager minimum periodic interval is 15 minutes by Android specification
-        val minutes = intervalMinutes.coerceAtLeast(15)
-        
-        val periodicRequest = PeriodicWorkRequestBuilder<WallpaperWorker>(
-            minutes.toLong(), TimeUnit.MINUTES
-        )
-        .build()
-
-        workManager.enqueueUniquePeriodicWork(
-            WORK_NAME,
-            ExistingPeriodicWorkPolicy.UPDATE,
-            periodicRequest
+    fun enqueueImmediateWallpaperChange(context: Context, trigger: ChangeTrigger) {
+        val request = OneTimeWorkRequestBuilder<WallpaperWorker>()
+            .setInputData(triggerData(trigger))
+            .build()
+        WorkManager.getInstance(context).enqueueUniqueWork(
+            IMMEDIATE_WORK_NAME,
+            ExistingWorkPolicy.KEEP,
+            request
         )
     }
 
-    fun cancelWallpaperChanger(context: Context) {
-        val workManager = WorkManager.getInstance(context)
-        workManager.cancelUniqueWork(WORK_NAME)
+    private fun triggerData(trigger: ChangeTrigger): Data {
+        return Data.Builder()
+            .putString(WallpaperWorker.KEY_TRIGGER, trigger.name)
+            .build()
     }
 }
