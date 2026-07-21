@@ -1,21 +1,43 @@
-<div align="center">
-<img width="1200" height="475" alt="GHBanner" src="https://ai.google.dev/static/site-assets/images/share-ais-513315318.png" />
-</div>
+# WallMaria
 
-# Run and deploy your AI Studio app
+本地壁纸自动轮播应用。选择手机上的图片文件夹，按你设定的规则自动、定时或手势切换主屏幕 / 锁定屏幕壁纸。
 
-This contains everything you need to run your app locally.
+---
 
-View your app in AI Studio: https://ai.studio/apps/1eadbe34-a97d-43fa-9097-51fa3a3846be
+## 功能特性
 
-## Run Locally
+### 壁纸库
 
-**Prerequisites:**  [Android Studio](https://developer.android.com/studio)
+- **选择本地文件夹**：通过系统文件选择器指定壁纸目录，持久授权后可在后台继续读取
+- **自动扫描图片**：识别文件夹内图片，显示数量并可随时刷新
+- **壁纸内容预览**：网格浏览全部壁纸，点选即可立即设为当前壁纸
 
+### 更换方式
 
-1. Open Android Studio
-2. Select **Open** and choose the directory containing this project
-3. Allow Android Studio to fix any incompatibilities as it imports the project.
-4. Create a file named `.env` in the project directory and set `GEMINI_API_KEY` in that file to your Gemini API key (see `.env.example` for an example)
-5. Remove this line from the app's `build.gradle.kts` file: `signingConfig = signingConfigs.getByName("debugConfig")`
-6. Run the app on an emulator or physical device
+| 方式 | 说明 |
+|------|------|
+| **立即更换** | 一键切换到下一张 |
+| **定时轮播** | 按自定义间隔（分钟）后台自动更换，最低 1 分钟 |
+| **解锁后更换** | 每次解锁屏幕后自动换一张 |
+| **双击桌面更换** | 启用动态壁纸后，双击桌面空白处切换下一张 |
+
+### 更换规则
+
+- **应用目标**
+  - 双屏幕（主屏幕 + 锁定屏幕）
+  - 仅主屏幕
+  - 仅锁定屏幕
+- **更换顺序**
+  - 随机洗牌（一轮内不重复，播完再洗）
+  - 按文件名称正序 / 倒序
+  - 按修改时间正序 / 倒序
+- **图片适配**
+  - 居中裁剪
+  - 适应（完整显示）
+  - 拉伸
+
+### 其他
+
+- **当前壁纸预览**：主页展示最近应用的壁纸与应用范围
+- **更换完成通知**（可选）：成功换壁纸后推送通知
+- **更换历史记录**：记录每次更换的文件名、目标屏幕、状态与时间，可一键清空
