@@ -21,25 +21,12 @@ class WallpaperMinuteTimerTest {
     }
 
     @Test
-    fun nextDueKeepsAbsoluteCadenceAfterDelay() {
+    fun nextDueStartsAfterCompletion() {
         val minute = 60_000L
         assertEquals(
-            4L * minute,
-            WallpaperMinuteTimer.nextDueAfter(
-                previousDueAtMillis = minute,
-                nowMillis = 3L * minute + 10_000L,
-                intervalMinutes = 1
-            )
-        )
-    }
-
-    @Test
-    fun nextDueDoesNotMoveAnUnreachedDeadline() {
-        assertEquals(
-            120_000L,
-            WallpaperMinuteTimer.nextDueAfter(
-                previousDueAtMillis = 120_000L,
-                nowMillis = 90_000L,
+            4L * minute + 10_000L,
+            WallpaperMinuteTimer.nextDueAfterCompletion(
+                completedAtMillis = 3L * minute + 10_000L,
                 intervalMinutes = 1
             )
         )

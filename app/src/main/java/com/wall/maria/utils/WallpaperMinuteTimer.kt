@@ -17,6 +17,8 @@ object WallpaperMinuteTimer {
     private const val STATE_PREFS = "wallpaper_minute_timer_state"
     private const val KEY_SCHEDULE_VERSION = "schedule_version"
     private const val KEY_NEXT_DUE_AT_MILLIS = "next_due_at_millis"
+    private const val KEY_IN_FLIGHT_AT_MILLIS = "in_flight_at_millis"
+    private val minimumInFlightRecoveryMillis = TimeUnit.MINUTES.toMillis(5L)
     private val stateLock = Any()
 
     fun restore(context: Context, config: WallpaperConfig) {
@@ -70,10 +72,20 @@ object WallpaperMinuteTimer {
             if (preferences.getLong(KEY_SCHEDULE_VERSION, INVALID_VERSION) != scheduleVersion) {
                 return
             }
-            preferences.getLong(KEY_NEXT_DUE_AT_MILLIS, 0L).takeIf { it > 0L }
+            val storedDueAtMillis = preferences.getLong(KEY_NEXT_DUE_AT_MILLIS, 0L)
+                .takeIf { it > 0L }
                 ?: (System.currentTimeMillis() + intervalMillis(intervalMinutes)).also { dueAt ->
                     preferences.edit().putLong(KEY_NEXT_DUE_AT_MILLIS, dueAt).commit()
                 }
+            val inFlightAtMillis = preferences.getLong(KEY_IN_FLIGHT_AT_MILLIS, 0L)
+            if (inFlightAtMillis > 0L) {
+                maxOf(
+                    storedDueAtMillis,
+                    inFlightAtMillis + inFlightRecoveryMillis(intervalMinutes)
+                )
+            } else {
+                storedDueAtMillis
+            }
         }
         enqueue(
             context = context,
@@ -83,26 +95,38 @@ object WallpaperMinuteTimer {
         )
     }
 
-    fun replaceNextAfterCatchUp(
+    fun completeAfterAttempt(
         context: Context,
         intervalMinutes: Int,
-        scheduleVersion: Long
+        scheduleVersion: Long,
+        claimStartedAtMillis: Long,
+        completedAtMillis: Long = System.currentTimeMillis(),
+        replacePendingWork: Boolean = false
     ) {
         val dueAtMillis = synchronized(stateLock) {
             val preferences = context.getSharedPreferences(STATE_PREFS, Context.MODE_PRIVATE)
             if (preferences.getLong(KEY_SCHEDULE_VERSION, INVALID_VERSION) != scheduleVersion) {
                 return
             }
-            preferences.getLong(KEY_NEXT_DUE_AT_MILLIS, 0L).takeIf { it > 0L }
-                ?: (System.currentTimeMillis() + intervalMillis(intervalMinutes)).also { dueAt ->
-                    preferences.edit().putLong(KEY_NEXT_DUE_AT_MILLIS, dueAt).commit()
-                }
+            if (preferences.getLong(KEY_IN_FLIGHT_AT_MILLIS, 0L) != claimStartedAtMillis) {
+                return
+            }
+            val nextDueAtMillis = nextDueAfterCompletion(completedAtMillis, intervalMinutes)
+            preferences.edit()
+                .putLong(KEY_NEXT_DUE_AT_MILLIS, nextDueAtMillis)
+                .putLong(KEY_IN_FLIGHT_AT_MILLIS, 0L)
+                .commit()
+            nextDueAtMillis
         }
         enqueue(
             context = context,
             dueAtMillis = dueAtMillis,
             scheduleVersion = scheduleVersion,
-            policy = ExistingWorkPolicy.REPLACE
+            policy = if (replacePendingWork) {
+                ExistingWorkPolicy.REPLACE
+            } else {
+                ExistingWorkPolicy.APPEND_OR_REPLACE
+            }
         )
     }
 
@@ -111,8 +135,8 @@ object WallpaperMinuteTimer {
         config: WallpaperConfig,
         nowMillis: Long = System.currentTimeMillis(),
         initializeMissingAsDue: Boolean = false
-    ): Boolean {
-        if (!config.canRunMinuteTimer()) return false
+    ): Long? {
+        if (!config.canRunMinuteTimer()) return null
         synchronized(stateLock) {
             val preferences = context.getSharedPreferences(STATE_PREFS, Context.MODE_PRIVATE)
             val storedVersion = preferences.getLong(KEY_SCHEDULE_VERSION, INVALID_VERSION)
@@ -127,19 +151,27 @@ object WallpaperMinuteTimer {
                 preferences.edit()
                     .putLong(KEY_SCHEDULE_VERSION, config.timerScheduleVersion)
                     .putLong(KEY_NEXT_DUE_AT_MILLIS, dueAtMillis)
+                    .putLong(KEY_IN_FLIGHT_AT_MILLIS, 0L)
                     .commit()
             }
-            if (nowMillis < dueAtMillis) return false
+            val inFlightAtMillis = preferences.getLong(KEY_IN_FLIGHT_AT_MILLIS, 0L)
+            if (inFlightAtMillis > 0L) {
+                val recoveryWindow = inFlightRecoveryMillis(config.timerIntervalMinutes)
+                if (nowMillis - inFlightAtMillis < recoveryWindow) return null
+                preferences.edit().putLong(KEY_IN_FLIGHT_AT_MILLIS, 0L).commit()
+            }
+            if (nowMillis < dueAtMillis) return null
 
-            val nextDueAtMillis = nextDueAfter(
-                previousDueAtMillis = dueAtMillis,
-                nowMillis = nowMillis,
-                intervalMinutes = config.timerIntervalMinutes
-            )
+            // Reserve the run before doing I/O. The due time is a recovery fallback;
+            // normal completion replaces it with completion time + interval.
             preferences.edit()
-                .putLong(KEY_NEXT_DUE_AT_MILLIS, nextDueAtMillis)
+                .putLong(
+                    KEY_NEXT_DUE_AT_MILLIS,
+                    nowMillis + intervalMillis(config.timerIntervalMinutes)
+                )
+                .putLong(KEY_IN_FLIGHT_AT_MILLIS, nowMillis)
                 .commit()
-            return true
+            return nowMillis
         }
     }
 
@@ -149,15 +181,8 @@ object WallpaperMinuteTimer {
         return if (current == Long.MAX_VALUE) 1L else current + 1L
     }
 
-    internal fun nextDueAfter(
-        previousDueAtMillis: Long,
-        nowMillis: Long,
-        intervalMinutes: Int
-    ): Long {
-        val intervalMillis = intervalMillis(intervalMinutes)
-        if (previousDueAtMillis > nowMillis) return previousDueAtMillis
-        val missedIntervals = (nowMillis - previousDueAtMillis) / intervalMillis
-        return previousDueAtMillis + (missedIntervals + 1L) * intervalMillis
+    internal fun nextDueAfterCompletion(completedAtMillis: Long, intervalMinutes: Int): Long {
+        return completedAtMillis + intervalMillis(intervalMinutes)
     }
 
     private fun WallpaperConfig.canRunMinuteTimer(): Boolean {
@@ -201,6 +226,7 @@ object WallpaperMinuteTimer {
             preferences.edit()
                 .putLong(KEY_SCHEDULE_VERSION, config.timerScheduleVersion)
                 .putLong(KEY_NEXT_DUE_AT_MILLIS, dueAtMillis)
+                .putLong(KEY_IN_FLIGHT_AT_MILLIS, 0L)
                 .commit()
             return dueAtMillis
         }
@@ -216,12 +242,17 @@ object WallpaperMinuteTimer {
                 .edit()
                 .putLong(KEY_SCHEDULE_VERSION, scheduleVersion)
                 .putLong(KEY_NEXT_DUE_AT_MILLIS, dueAtMillis)
+                .putLong(KEY_IN_FLIGHT_AT_MILLIS, 0L)
                 .commit()
         }
     }
 
     private fun intervalMillis(intervalMinutes: Int): Long {
         return TimeUnit.MINUTES.toMillis(normalizeInterval(intervalMinutes).toLong())
+    }
+
+    private fun inFlightRecoveryMillis(intervalMinutes: Int): Long {
+        return maxOf(minimumInFlightRecoveryMillis, intervalMillis(intervalMinutes) * 2L)
     }
 
     private fun cancelLegacyTimer(context: Context) {

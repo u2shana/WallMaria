@@ -300,11 +300,11 @@ class DoubleTapWallpaperService : WallpaperService() {
             if (timerCatchUpJob?.isActive == true) return
             timerCatchUpJob = scope.launch {
                 val config = withContext(Dispatchers.IO) { repository.getConfig() }
-                val claimed = WallpaperMinuteTimer.claimIfDue(
+                val claimStartedAtMillis = WallpaperMinuteTimer.claimIfDue(
                     context = this@DoubleTapWallpaperService,
                     config = config
                 )
-                if (!claimed) return@launch
+                if (claimStartedAtMillis == null) return@launch
 
                 val result = withContext(Dispatchers.IO) {
                     WallpaperChangeExecutor.applyNext(
@@ -320,10 +320,12 @@ class DoubleTapWallpaperService : WallpaperService() {
                     latestConfig.isAutoChangeEnabled &&
                     !latestConfig.folderUri.isNullOrEmpty()
                 ) {
-                    WallpaperMinuteTimer.replaceNextAfterCatchUp(
+                    WallpaperMinuteTimer.completeAfterAttempt(
                         context = this@DoubleTapWallpaperService,
                         intervalMinutes = latestConfig.timerIntervalMinutes,
-                        scheduleVersion = config.timerScheduleVersion
+                        scheduleVersion = config.timerScheduleVersion,
+                        claimStartedAtMillis = claimStartedAtMillis,
+                        replacePendingWork = true
                     )
                 }
                 if (result is ChangeResult.Applied && latestConfig.isChangeNotificationEnabled) {

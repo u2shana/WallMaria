@@ -29,12 +29,12 @@ class WallpaperMinuteWorker(
             return Result.success()
         }
 
-        val claimed = WallpaperMinuteTimer.claimIfDue(
+        val claimStartedAtMillis = WallpaperMinuteTimer.claimIfDue(
             context = applicationContext,
             config = initialConfig,
             initializeMissingAsDue = true
         )
-        if (!claimed) {
+        if (claimStartedAtMillis == null) {
             WallpaperMinuteTimer.scheduleNext(
                 context = applicationContext,
                 intervalMinutes = initialConfig.timerIntervalMinutes,
@@ -55,10 +55,23 @@ class WallpaperMinuteWorker(
         } catch (_: Exception) {
             ChangeResult.Failed(fileName = "定时更换")
         }
-        val notificationEnabled = runCatching {
-            repository.getConfig().isChangeNotificationEnabled
-        }.getOrDefault(false)
-        if (result is ChangeResult.Applied && notificationEnabled) {
+        val latestConfig = runCatching { repository.getConfig() }.getOrNull()
+        if (!isStopped && latestConfig?.matches(scheduleVersion) == true) {
+            WallpaperMinuteTimer.completeAfterAttempt(
+                context = applicationContext,
+                intervalMinutes = latestConfig.timerIntervalMinutes,
+                scheduleVersion = scheduleVersion,
+                claimStartedAtMillis = claimStartedAtMillis
+            )
+        } else if (!isStopped && latestConfig == null) {
+            WallpaperMinuteTimer.scheduleNext(
+                context = applicationContext,
+                intervalMinutes = initialConfig.timerIntervalMinutes,
+                scheduleVersion = scheduleVersion
+            )
+        }
+
+        if (result is ChangeResult.Applied && latestConfig?.isChangeNotificationEnabled == true) {
             runCatching {
                 WallpaperNotificationHelper.show(
                     applicationContext,
@@ -66,15 +79,6 @@ class WallpaperMinuteWorker(
                     ChangeTrigger.AUTO
                 )
             }
-        }
-
-        val latestConfig = runCatching { repository.getConfig() }.getOrNull()
-        if (!isStopped && latestConfig?.matches(scheduleVersion) == true) {
-            WallpaperMinuteTimer.scheduleNext(
-                context = applicationContext,
-                intervalMinutes = latestConfig.timerIntervalMinutes,
-                scheduleVersion = scheduleVersion
-            )
         }
         return Result.success()
     }
